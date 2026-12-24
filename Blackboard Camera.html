@@ -1,0 +1,114 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>Blackboard Camera</title>
+<style>
+html,body{margin:0;height:100%;overflow:hidden;background:#1c1c1c;color:#eee;font:14px sans-serif}
+#app{position:fixed;top:0;left:0;width:100%;height:100%;display:flex;flex-direction:column;gap:6px;padding:8px;box-sizing:border-box}
+#main{flex:1;min-height:0;display:flex;gap:8px}
+#stage{flex:1;min-width:0;container-type:size;display:flex;align-items:center;justify-content:center}
+#wrap{position:relative;width:min(100cqw,235cqh);aspect-ratio:2.35/1;background:#000;outline:4px solid #6b4627;outline-offset:-4px}
+canvas{position:absolute;inset:0;width:100%;height:100%}
+#board{touch-action:none}
+#cam{width:28%;display:flex;flex-direction:column;justify-content:center;gap:4px}
+video{width:100%;height:30vh;object-fit:contain;background:#000}
+nav{display:flex;flex-wrap:wrap;align-items:center;gap:6px}
+button,label{background:#eee;color:#222;border:0;border-radius:4px;padding:7px 10px;font:inherit}
+.chalk{width:34px;height:34px;border:3px solid #555;border-radius:50%}
+.chalk[aria-pressed=true]{border-color:#3ddc55}
+input{width:90px;vertical-align:middle}
+@media (orientation:portrait){
+#app{overflow-y:auto}
+#main{flex-direction:column;flex:1 0 auto}
+#stage{flex:none;width:100%;container-type:normal}
+#wrap{width:100%}
+#cam{width:65%;align-self:center}
+}
+</style>
+</head>
+<body>
+<div id="app">
+<div id="main">
+<div id="stage"><div id="wrap"><canvas id="copy" width="1410" height="600"></canvas><canvas id="board" width="1410" height="600"></canvas></div></div>
+<div id="cam"><video id="video" playsinline muted></video><div id="msg">Write with your finger, or start the camera.</div></div>
+</div>
+<nav>
+<button class="chalk" style="background:#f2f2f2" data-c="#f2f2f2" aria-label="White" aria-pressed="true"></button>
+<button class="chalk" style="background:#ffe45c" data-c="#ffe45c" aria-label="Yellow" aria-pressed="false"></button>
+<button class="chalk" style="background:#ff8fb8" data-c="#ff8fb8" aria-label="Pink" aria-pressed="false"></button>
+<button class="chalk" style="background:#6ec6ff" data-c="#6ec6ff" aria-label="Blue" aria-pressed="false"></button>
+<label>Ink size <input id="size" type="range" min="2" max="30" value="6"></label>
+<label>Camera sensitivity <input id="sens" type="range" min="5" max="35" value="15"></label>
+<button id="live">Start camera</button>
+<button id="fit">Show wide strip</button>
+<button id="freeze">Freeze</button>
+<button id="clear">Clear</button>
+<button id="save">Save</button>
+</nav>
+</div>
+<script>
+const $=id=>document.getElementById(id);
+const board=$('board'),ctx=board.getContext('2d'),copyC=$('copy'),cc=copyC.getContext('2d'),video=$('video');
+const work=document.createElement('canvas'),w=work.getContext('2d',{willReadFrequently:true});
+let stream=null,last=null,color='#f2f2f2',dl=null,mem=new Uint32Array(0),t=0;
+if(window.claude)claude.use('downloads').then(d=>dl=d);
+
+// Each copied pixel remembers its colour, so changing chalk only affects new writing
+function copy(){
+  const vw=video.videoWidth,vh=video.videoHeight,sw=page?vw:Math.min(vw,vh*2.35),sh=page?vh:sw/2.35,k=Math.min(1,940/Math.max(sw,sh)),W=Math.round(sw*k),H=Math.round(sh*k);
+  work.width=W;work.height=H;w.drawImage(video,(vw-sw)/2,(vh-sh)/2,sw,sh,0,0,W,H);
+  const img=w.getImageData(0,0,W,H),d=img.data,g=new Float32Array(W*H),S=new Float64Array((W+1)*(H+1));
+  if(mem.length!==W*H)mem=new Uint32Array(W*H);
+  for(let y=0;y<H;y++){let row=0;for(let x=0;x<W;x++){const i=y*W+x;
+    g[i]=.3*d[i*4]+.6*d[i*4+1]+.1*d[i*4+2];row+=g[i];
+    S[(y+1)*(W+1)+x+1]=S[y*(W+1)+x+1]+row}}
+  const R=15,cut=1-$('sens').value/100,now=parseInt(color.slice(1),16),old=mem.slice();
+  for(let y=0;y<H;y++)for(let x=0;x<W;x++){
+    const a=Math.max(0,x-R),b=Math.min(W,x+R+1),c=Math.max(0,y-R),e=Math.min(H,y+R+1),i=y*W+x;
+    const mean=(S[e*(W+1)+b]-S[c*(W+1)+b]-S[e*(W+1)+a]+S[c*(W+1)+a])/((b-a)*(e-c));
+    let col=0;
+    if(g[i]<mean*cut){
+      col=old[i];
+      for(let v=-6;v<=6&&!col;v+=2)for(let u=-6;u<=6&&!col;u+=2){
+        if(x+u>=0&&x+u<W&&y+v>=0&&y+v<H)col=old[i+v*W+u]}
+      col=col||now;mem[i]=col}
+    d[i*4]=col>>16;d[i*4+1]=col>>8&255;d[i*4+2]=col&255;d[i*4+3]=col?255:0}
+  w.putImageData(img,0,0);
+  const f=Math.min(1410/W,600/H);cc.clearRect(0,0,1410,600);cc.drawImage(work,(1410-W*f)/2,(600-H*f)/2,W*f,H*f);
+}
+function stop(){if(stream)stream.getTracks().forEach(x=>x.stop());stream=null}
+function loop(n){if(!stream)return;if(n-t>150&&video.videoWidth){copy();t=n}requestAnimationFrame(loop)}
+
+$('live').onclick=async()=>{
+  stop();
+  try{stream=await navigator.mediaDevices.getUserMedia({video:{facingMode:'environment',width:{ideal:1920},height:{ideal:1080}}});
+    video.srcObject=stream;await video.play();requestAnimationFrame(loop);
+    $('msg').textContent='Hold the camera steady above your paper.';
+  }catch(e){$('msg').textContent='Camera unavailable here. Open the link in Chrome and allow the camera.'}
+};
+let page=true;
+$('fit').onclick=()=>{page=!page;$('fit').textContent=page?'Show wide strip':'Show whole page';
+  video.style.objectFit=page?'contain':'cover';video.style.height=page?'':'auto';video.style.aspectRatio=page?'':'2.35';
+  cc.clearRect(0,0,1410,600);mem.fill(0)};
+$('freeze').onclick=()=>{video.pause();stop();$('msg').textContent='Frozen.'};
+$('clear').onclick=()=>{ctx.clearRect(0,0,1410,600);cc.clearRect(0,0,1410,600);mem.fill(0)};
+$('save').onclick=()=>{const c=document.createElement('canvas');c.width=1410;c.height=600;const x=c.getContext('2d');
+  x.fillRect(0,0,1410,600);x.drawImage(copyC,0,0);x.drawImage(board,0,0);
+  c.toBlob(async b=>{try{if(dl)await dl.save({filename:'board.png',data:b});
+    else{const a=document.createElement('a');a.download='board.png';a.href=URL.createObjectURL(b);a.click()}}
+    catch(e){$('msg').textContent='The picture was not saved.'}})};
+document.querySelectorAll('.chalk').forEach(el=>el.onclick=()=>{color=el.dataset.c;
+  document.querySelectorAll('.chalk').forEach(o=>o.setAttribute('aria-pressed',o===el))});
+
+// Map touch position to board pixels
+const pos=e=>[e.offsetX*1410/board.clientWidth,e.offsetY*600/board.clientHeight];
+function line(a,b){ctx.strokeStyle=color;ctx.lineWidth=$('size').value;ctx.lineCap='round';
+  ctx.beginPath();ctx.moveTo(...a);ctx.lineTo(...b);ctx.stroke()}
+board.onpointerdown=e=>{board.setPointerCapture(e.pointerId);last=pos(e);line(last,last)};
+board.onpointermove=e=>{if(!last)return;const p=pos(e);line(last,p);last=p};
+board.onpointerup=board.onpointercancel=()=>last=null;
+</script>
+</body>
+</html>
